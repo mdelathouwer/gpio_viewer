@@ -15,4 +15,5 @@ enum
 begin KEYWORD2
 setPort KEYWORD2
 setSamplingInterval KEYWORD2
+setAuthentication KEYWORD2
 connectToWifi KEYWORD2

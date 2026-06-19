@@ -1,4 +1,5 @@
 build
 sounds
 secrets.h
+_secrets.h
 .vscode
