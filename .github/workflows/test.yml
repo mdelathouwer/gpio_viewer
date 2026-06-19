@@ -1,0 +1,26 @@
+name: Unit Tests
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install CMake
+      run: sudo apt-get update && sudo apt-get install -y cmake
+
+    - name: Configure
+      run: cmake -S test -B test/build
+
+    - name: Build
+      run: cmake --build test/build
+
+    - name: Run tests
+      run: cd test/build && ctest --output-on-failure
