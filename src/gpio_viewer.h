@@ -57,6 +57,12 @@ int ledcChannelResolutionCount = 0;
     (ledcChannelResolutionCount < maxChannels ? ledcChannelResolution[ledcChannelResolutionCount][0] = (channel), ledcChannelResolution[ledcChannelResolutionCount++][1] = (resolution) : 0), \
         ledcSetup((channel), (freq), (resolution))
 
+// Shared utility: compute max duty cycle for a given bit resolution
+inline uint32_t maxDutyCycle(int resolutionBits)
+{
+    return (1 << resolutionBits) - 1;
+}
+
 enum pinTypes
 {
     digitalPin = 0,
@@ -90,36 +96,36 @@ public:
     void connectToWifi(const char *ssid, const char *password)
     {
         WiFi.begin(ssid, password);
-        Serial.println("GPIOViewer >> Connecting to WiFi...");
+        gpioLog("Connecting to WiFi...");
         while (WiFi.status() != WL_CONNECTED)
         {
             delay(500);
             Serial.print(".");
         }
-        Serial.println("GPIOViewer >> Connected to WiFi");
+        gpioLog("Connected to WiFi");
     }
 
     void begin()
     {
         Serial.setDebugOutput(false);
-        Serial.printf("GPIOViewer >> Release %s\n", release);
+        gpioLog("Release %s", release);
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && defined(ESP_ARDUINO_VERSION_MINOR) && defined(ESP_ARDUINO_VERSION_PATCH)
-        Serial.printf("GPIOViewer >> ESP32 Core Version %d.%d.%d\n", ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
+        gpioLog("ESP32 Core Version %d.%d.%d", ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
         if (ESP_ARDUINO_VERSION_MAJOR < 2)
         {
-            Serial.printf("GPIOViewer >> Your ESP32 Core Version is not supported, update your ESP32 boards to the latest version\n");
+            gpioLog("Your ESP32 Core Version is not supported, update your ESP32 boards to the latest version");
             return;
         }
 #endif
-        Serial.printf("GPIOViewer >> Chip Model:%s, revision:%d\n", ESP.getChipModel(), ESP.getChipRevision());
+        gpioLog("Chip Model:%s, revision:%d", ESP.getChipModel(), ESP.getChipRevision());
         if (psramFound())
         {
             psramSize = ESP.getPsramSize();
-            Serial.printf("GPIOViewer >> PSRAM Size %s\n", formatBytes(psramSize));
+            gpioLog("PSRAM Size %s", formatBytes(psramSize).c_str());
         }
         else
         {
-            Serial.printf("GPIOViewer >> No PSRAM\n");
+            gpioLog("No PSRAM");
         }
 
         if (checkWifiStatus())
@@ -155,10 +161,7 @@ public:
 
             server->begin();
 
-            Serial.print("GPIOViewer >> Web Application URL is: http://");
-            Serial.print(WiFi.localIP());
-            Serial.print(":");
-            Serial.println(port);
+            gpioLog("Web Application URL is: http://%s:%d", WiFi.localIP().toString().c_str(), port);
 
             // Create a task for monitoring GPIOs
             xTaskCreate(&GPIOViewer::monitorTaskStatic, "GPIO Monitor Task", 2048, this, 1, NULL);
@@ -182,10 +185,44 @@ private:
     u_int32_t psramSize = 0;
     String freeRAM = formatBytes(ESP.getFreeSketchSpace());
 
+    // Helper: build a single-key JSON string {"key": "value"}
+    String jsonKeyValue(const String &key, const String &value)
+    {
+        return "{\"" + key + "\": \"" + value + "\"}";
+    }
+
+    // Helper: send a JSON response
+    void sendJsonResponse(AsyncWebServerRequest *request, const String &json)
+    {
+        request->send(200, "application/json", json);
+    }
+
+    // Helper: log with the standard GPIOViewer prefix
+    void gpioLog(const char *format, ...)
+    {
+        char buf[256];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(buf, sizeof(buf), format, args);
+        va_end(args);
+        Serial.printf("GPIOViewer >> %s\n", buf);
+    }
+
+    // Helper: check a memory value against its cached copy and send an SSE event if changed
+    bool checkMemoryValue(uint32_t currentValue, uint32_t &cachedValue, const char *eventName)
+    {
+        if (currentValue != cachedValue)
+        {
+            cachedValue = currentValue;
+            events->send(formatBytes(cachedValue).c_str(), eventName, millis());
+            return true;
+        }
+        return false;
+    }
+
     void sendESPInfo(AsyncWebServerRequest *request)
     {
-
-        const FlashMode_t flashMode = ESP.getFlashChipMode(); // enum
+        const FlashMode_t flashMode = ESP.getFlashChipMode();
 
         String jsonResponse = "{\"chip_model\": \"" + String(ESP.getChipModel()) + "\",";
         jsonResponse += "\"cores_count\": \"" + String(ESP.getChipCores()) + "\",";
@@ -203,36 +240,25 @@ private:
         jsonResponse += "\"psram_max_alloc\": \"" + String(ESP.getMaxAllocPsram()) + "\",";
         jsonResponse += "\"free_heap\": \"" + String(ESP.getFreeHeap()) + "\",";
         jsonResponse += "\"up_time\": \"" + String(millis()) + "\"";
-
         jsonResponse += '}';
-        request->send(200, "application/json", jsonResponse);
+
+        sendJsonResponse(request, jsonResponse);
     }
 
     void sendSamplingInterval(AsyncWebServerRequest *request)
     {
-        String jsonResponse = "{\"sampling\": \"" + String(samplingInterval) + "\"}";
-
-        request->send(200, "application/json", jsonResponse);
+        sendJsonResponse(request, jsonKeyValue("sampling", String(samplingInterval)));
     }
+
     void sendMinReleaseVersion(AsyncWebServerRequest *request)
     {
-        String jsonResponse = "{\"release\": \"" + String(release) + "\"}";
-
-        request->send(200, "application/json", jsonResponse);
+        sendJsonResponse(request, jsonKeyValue("release", String(release)));
     }
+
     void sendFreePSRAM(AsyncWebServerRequest *request)
     {
-        String jsonResponse = "{\"sampling\": \"" + String(samplingInterval) + "\"}";
-        if (psramFound())
-        {
-            jsonResponse += formatBytes(ESP.getFreePsram()) + "\"}";
-        }
-        else
-        {
-            jsonResponse += "No PSRAM\"}";
-        }
-
-        request->send(200, "application/json", jsonResponse);
+        String value = psramFound() ? formatBytes(ESP.getFreePsram()) : "No PSRAM";
+        sendJsonResponse(request, jsonKeyValue("free_psram", value));
     }
     bool checkWifiStatus(void)
     {
@@ -247,36 +273,36 @@ private:
             switch (mode)
             {
             case WIFI_OFF:
-                Serial.println("GPIOViewer >> WiFi Mode: OFF");
+                gpioLog("WiFi Mode: OFF");
                 break;
             case WIFI_STA:
-                Serial.println("GPIOViewer >> WiFi Mode: Station (STA)");
+                gpioLog("WiFi Mode: Station (STA)");
                 break;
             case WIFI_AP:
-                Serial.println("GPIOViewer >> WiFi Mode: Access Point (AP) is not supported");
+                gpioLog("WiFi Mode: Access Point (AP) is not supported");
                 break;
             case WIFI_AP_STA:
-                Serial.println("GPIOViewer >> WiFi Mode: Access Point and Station (AP_STA) is not supported");
+                gpioLog("WiFi Mode: Access Point and Station (AP_STA) is not supported");
                 break;
             default:
-                Serial.println("GPIOViewer >> WiFi Mode: Unknown, cannot run the wep application");
+                gpioLog("WiFi Mode: Unknown, cannot run the wep application");
             }
-            Serial.println("GPIOViewer >> ESP32 is not connected to WiFi.");
+            gpioLog("ESP32 is not connected to WiFi.");
         }
         return false;
     }
 
     void printPWNTraps()
     {
-        Serial.printf("GPIOViewer >> %d pins are PWM\n", ledcChannelPinCount);
+        gpioLog("%d pins are PWM", ledcChannelPinCount);
         for (int i = 0; i < ledcChannelPinCount; i++)
         {
-            Serial.printf("GPIOViewer >> Pin %d is using channel %d\n", ledcChannelPin[i][0], ledcChannelPin[i][1]);
+            gpioLog("Pin %d is using channel %d", ledcChannelPin[i][0], ledcChannelPin[i][1]);
         }
-        Serial.printf("GPIOViewer >> %d channels are used\n", ledcChannelResolutionCount);
+        gpioLog("%d channels are used", ledcChannelResolutionCount);
         for (int i = 0; i < ledcChannelResolutionCount; i++)
         {
-            Serial.printf("GPIOViewer >> Channel %d resolution is %d bits\n", ledcChannelResolution[i][0], ledcChannelResolution[i][1]);
+            gpioLog("Channel %d resolution is %d bits", ledcChannelResolution[i][0], ledcChannelResolution[i][1]);
         }
     }
 
@@ -357,7 +383,7 @@ private:
     {
         uint32_t originalValue;
         pinTypes pintype;
-        Serial.printf("GPIOViewer >> Connected, sampling interval is %lums\n", samplingInterval);
+        gpioLog("Connected, sampling interval is %lums", samplingInterval);
 
         for (int i = 0; i < maxGPIOPins; i++)
         {
@@ -401,27 +427,14 @@ private:
 
     bool checkFreeHeap()
     {
-        uint32_t heap = esp_get_free_heap_size();
-        if (heap != freeHeap)
-        {
-            freeHeap = heap;
-            events->send(formatBytes(freeHeap).c_str(), "free_heap", millis());
-            return true;
-        }
-        return false;
+        return checkMemoryValue(esp_get_free_heap_size(), freeHeap, "free_heap");
     }
 
     bool checkFreePSRAM()
     {
         if (psramFound())
         {
-            uint32_t psram = ESP.getFreePsram();
-            if (psram != freePSRAM)
-            {
-                freePSRAM = psram;
-                events->send(formatBytes(freePSRAM).c_str(), "free_psram", millis());
-                return true;
-            }
+            return checkMemoryValue(ESP.getFreePsram(), freePSRAM, "free_psram");
         }
         return false;
     }
@@ -500,9 +513,9 @@ private:
 
     int mapLedcReadTo8Bit(int channel, uint32_t *originalValue)
     {
-        uint32_t maxDutyCycle = (1 << channels_resolution[channel]) - 1;
+        uint32_t maxDuty = maxDutyCycle(channels_resolution[channel]);
         *originalValue = ledcRead(channel);
-        return map(*originalValue, 0, maxDutyCycle, 0, 255);
+        return map(*originalValue, 0, maxDuty, 0, 255);
     }
 
     void sendGPIOStates(const String &states)

@@ -72,17 +72,14 @@ void loop()
   test1_loop();
 }
 
-uint32_t getMaxDutyCycle(int resolution)
-{
-  return (1 << resolution) - 1;
-}
+// Use the shared maxDutyCycle() from gpio_viewer.h instead of a local copy
 
 void test1_setup()
 {
   uint16_t amount = 0;
   for (int i = 0; i < testPWMPinsCount; i++)
   {
-    amount += (getMaxDutyCycle(resolution) / testPWMPinsCount);
+    amount += (maxDutyCycle(resolution) / testPWMPinsCount);
     ledcSetup(test_pwm_pins[i].channel, freq, resolution);
     ledcAttachPin(test_pwm_pins[i].pin, test_pwm_pins[i].channel);
     test_pwm_pins[i].level = amount;
@@ -108,7 +105,7 @@ void test1_loop()
   for (int i = 0; i < analogPinsCount; i++)
   {
     analogValue += (i * 3);
-    if (analogValue > getMaxDutyCycle(8))
+    if (analogValue > maxDutyCycle(8))
     {
       analogValue = 0;
     }
@@ -118,8 +115,8 @@ void test1_loop()
   {
     ledcWrite(test_pwm_pins[i].channel, test_pwm_pins[i].level);
     delay(150);
-    test_pwm_pins[i].level+=(getMaxDutyCycle(resolution)/4);
-    if (test_pwm_pins[i].level > getMaxDutyCycle(resolution))
+    test_pwm_pins[i].level+=(maxDutyCycle(resolution)/4);
+    if (test_pwm_pins[i].level > maxDutyCycle(resolution))
     {
       test_pwm_pins[i].level = 0;
     }
