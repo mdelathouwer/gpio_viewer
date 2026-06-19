@@ -73,8 +73,22 @@ public:
 
     ~GPIOViewer()
     {
-        delete events;
-        server->end();
+        if (monitorTaskHandle != nullptr)
+        {
+            vTaskDelete(monitorTaskHandle);
+            monitorTaskHandle = nullptr;
+        }
+        if (events)
+        {
+            delete events;
+            events = nullptr;
+        }
+        if (server)
+        {
+            server->end();
+            delete server;
+            server = nullptr;
+        }
     }
 
     void setPort(uint16_t port)
@@ -87,19 +101,26 @@ public:
         this->samplingInterval = samplingInterval;
     }
 
-    void connectToWifi(const char *ssid, const char *password)
+    bool connectToWifi(const char *ssid, const char *password, unsigned long timeoutMs = 30000)
     {
         WiFi.begin(ssid, password);
         Serial.println("GPIOViewer >> Connecting to WiFi...");
+        unsigned long startAttemptTime = millis();
         while (WiFi.status() != WL_CONNECTED)
         {
+            if (millis() - startAttemptTime >= timeoutMs)
+            {
+                Serial.println("\nGPIOViewer >> ERROR: WiFi connection timed out");
+                return false;
+            }
             delay(500);
             Serial.print(".");
         }
-        Serial.println("GPIOViewer >> Connected to WiFi");
+        Serial.println("\nGPIOViewer >> Connected to WiFi");
+        return true;
     }
 
-    void begin()
+    bool begin()
     {
         Serial.setDebugOutput(false);
         Serial.printf("GPIOViewer >> Release %s\n", release);
@@ -107,8 +128,8 @@ public:
         Serial.printf("GPIOViewer >> ESP32 Core Version %d.%d.%d\n", ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
         if (ESP_ARDUINO_VERSION_MAJOR < 2)
         {
-            Serial.printf("GPIOViewer >> Your ESP32 Core Version is not supported, update your ESP32 boards to the latest version\n");
-            return;
+            Serial.printf("GPIOViewer >> ERROR: ESP32 Core Version is not supported, update your ESP32 boards to the latest version\n");
+            return false;
         }
 #endif
         Serial.printf("GPIOViewer >> Chip Model:%s, revision:%d\n", ESP.getChipModel(), ESP.getChipRevision());
@@ -122,47 +143,73 @@ public:
             Serial.printf("GPIOViewer >> No PSRAM\n");
         }
 
-        if (checkWifiStatus())
+        if (!checkWifiStatus())
         {
-            // printPWNTraps();
-            server = new AsyncWebServer(port);
-
-            // Set CORS headers for global responses
-            DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
-            DefaultHeaders::Instance().addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            DefaultHeaders::Instance().addHeader("Access-Control-Allow-Headers", "Content-Type");
-
-            // Initialize and set up the AsyncEventSource
-            events = new AsyncEventSource("/events");
-            events->onConnect([this](AsyncEventSourceClient *client)
-                              { this->resetStatePins(); });
-
-            server->addHandler(events);
-
-            server->on("/", [this](AsyncWebServerRequest *request)
-                       { request->send_P(200, "text/html", generateIndexHTML().c_str()); });
-
-            server->on("/release", HTTP_GET, [this](AsyncWebServerRequest *request)
-                       { sendMinReleaseVersion(request); });
-
-            server->on("/free_psram", HTTP_GET, [this](AsyncWebServerRequest *request)
-                       { sendFreePSRAM(request); });
-
-            server->on("/sampling", HTTP_GET, [this](AsyncWebServerRequest *request)
-                       { sendSamplingInterval(request); });
-            server->on("/espinfo", HTTP_GET, [this](AsyncWebServerRequest *request)
-                       { sendESPInfo(request); });
-
-            server->begin();
-
-            Serial.print("GPIOViewer >> Web Application URL is: http://");
-            Serial.print(WiFi.localIP());
-            Serial.print(":");
-            Serial.println(port);
-
-            // Create a task for monitoring GPIOs
-            xTaskCreate(&GPIOViewer::monitorTaskStatic, "GPIO Monitor Task", 2048, this, 1, NULL);
+            Serial.println("GPIOViewer >> ERROR: Cannot start without WiFi connection");
+            return false;
         }
+
+        server = new AsyncWebServer(port);
+        if (!server)
+        {
+            Serial.println("GPIOViewer >> ERROR: Failed to allocate AsyncWebServer");
+            return false;
+        }
+
+        // Set CORS headers for global responses
+        DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
+        DefaultHeaders::Instance().addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        DefaultHeaders::Instance().addHeader("Access-Control-Allow-Headers", "Content-Type");
+
+        // Initialize and set up the AsyncEventSource
+        events = new AsyncEventSource("/events");
+        if (!events)
+        {
+            Serial.println("GPIOViewer >> ERROR: Failed to allocate AsyncEventSource");
+            delete server;
+            server = nullptr;
+            return false;
+        }
+        events->onConnect([this](AsyncEventSourceClient *client)
+                          { this->resetStatePins(); });
+
+        server->addHandler(events);
+
+        server->on("/", [this](AsyncWebServerRequest *request)
+                   { request->send_P(200, "text/html", generateIndexHTML().c_str()); });
+
+        server->on("/release", HTTP_GET, [this](AsyncWebServerRequest *request)
+                   { sendMinReleaseVersion(request); });
+
+        server->on("/free_psram", HTTP_GET, [this](AsyncWebServerRequest *request)
+                   { sendFreePSRAM(request); });
+
+        server->on("/sampling", HTTP_GET, [this](AsyncWebServerRequest *request)
+                   { sendSamplingInterval(request); });
+        server->on("/espinfo", HTTP_GET, [this](AsyncWebServerRequest *request)
+                   { sendESPInfo(request); });
+
+        server->begin();
+
+        Serial.print("GPIOViewer >> Web Application URL is: http://");
+        Serial.print(WiFi.localIP());
+        Serial.print(":");
+        Serial.println(port);
+
+        // Create a task for monitoring GPIOs
+        BaseType_t taskResult = xTaskCreate(&GPIOViewer::monitorTaskStatic, "GPIO Monitor Task", 2048, this, 1, &monitorTaskHandle);
+        if (taskResult != pdPASS)
+        {
+            Serial.println("GPIOViewer >> ERROR: Failed to create GPIO monitor task");
+            server->end();
+            delete events;
+            events = nullptr;
+            delete server;
+            server = nullptr;
+            return false;
+        }
+
+        return true;
     }
 
     static void monitorTaskStatic(void *pvParameter)
@@ -175,8 +222,9 @@ private:
     uint16_t port = 8080;
     unsigned long samplingInterval = 100;
     unsigned long lastSentWithNoActivity = millis();
-    AsyncWebServer *server;
-    AsyncEventSource *events;
+    AsyncWebServer *server = nullptr;
+    AsyncEventSource *events = nullptr;
+    TaskHandle_t monitorTaskHandle = nullptr;
     u_int32_t freeHeap = 0;
     u_int32_t freePSRAM = 0;
     u_int32_t psramSize = 0;
@@ -222,14 +270,14 @@ private:
     }
     void sendFreePSRAM(AsyncWebServerRequest *request)
     {
-        String jsonResponse = "{\"sampling\": \"" + String(samplingInterval) + "\"}";
+        String jsonResponse;
         if (psramFound())
         {
-            jsonResponse += formatBytes(ESP.getFreePsram()) + "\"}";
+            jsonResponse = "{\"free_psram\": \"" + formatBytes(ESP.getFreePsram()) + "\"}";
         }
         else
         {
-            jsonResponse += "No PSRAM\"}";
+            jsonResponse = "{\"free_psram\": \"No PSRAM\"}";
         }
 
         request->send(200, "application/json", jsonResponse);
@@ -431,6 +479,13 @@ private:
     {
         while (1)
         {
+            if (!events)
+            {
+                Serial.println("GPIOViewer >> ERROR: Event source is null, stopping monitor task");
+                vTaskDelete(NULL);
+                return;
+            }
+
             bool changes = false;
             changes = checkGPIOValues();
             changes |= checkFreeHeap();
@@ -438,8 +493,8 @@ private:
 
             if (!changes)
             {
-                unsigned long delay = millis() - lastSentWithNoActivity;
-                if (delay > sentIntervalIfNoActivity)
+                unsigned long currentDelay = millis() - lastSentWithNoActivity;
+                if (currentDelay > sentIntervalIfNoActivity)
                 {
                     // No activity, resending for pulse
                     events->send(formatBytes(freeHeap).c_str(), "free_heap", millis());
