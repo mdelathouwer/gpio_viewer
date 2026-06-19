@@ -71,6 +71,13 @@ public:
     {
     }
 
+    void setAuthentication(const char *username, const char *password)
+    {
+        this->authUsername = username;
+        this->authPassword = password;
+        this->authEnabled = true;
+    }
+
     ~GPIOViewer()
     {
         delete events;
@@ -127,10 +134,8 @@ public:
             // printPWNTraps();
             server = new AsyncWebServer(port);
 
-            // Set CORS headers for global responses
-            DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
-            DefaultHeaders::Instance().addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            DefaultHeaders::Instance().addHeader("Access-Control-Allow-Headers", "Content-Type");
+            // CORS headers are intentionally omitted to prevent cross-origin access
+            // The web UI is served from the same origin so no CORS headers are needed
 
             // Initialize and set up the AsyncEventSource
             events = new AsyncEventSource("/events");
@@ -140,18 +145,33 @@ public:
             server->addHandler(events);
 
             server->on("/", [this](AsyncWebServerRequest *request)
-                       { request->send_P(200, "text/html", generateIndexHTML().c_str()); });
+                       {
+                           if (!authenticate(request)) return;
+                           request->send_P(200, "text/html", generateIndexHTML().c_str());
+                       });
 
             server->on("/release", HTTP_GET, [this](AsyncWebServerRequest *request)
-                       { sendMinReleaseVersion(request); });
+                       {
+                           if (!authenticate(request)) return;
+                           sendMinReleaseVersion(request);
+                       });
 
             server->on("/free_psram", HTTP_GET, [this](AsyncWebServerRequest *request)
-                       { sendFreePSRAM(request); });
+                       {
+                           if (!authenticate(request)) return;
+                           sendFreePSRAM(request);
+                       });
 
             server->on("/sampling", HTTP_GET, [this](AsyncWebServerRequest *request)
-                       { sendSamplingInterval(request); });
+                       {
+                           if (!authenticate(request)) return;
+                           sendSamplingInterval(request);
+                       });
             server->on("/espinfo", HTTP_GET, [this](AsyncWebServerRequest *request)
-                       { sendESPInfo(request); });
+                       {
+                           if (!authenticate(request)) return;
+                           sendESPInfo(request);
+                       });
 
             server->begin();
 
@@ -181,6 +201,23 @@ private:
     u_int32_t freePSRAM = 0;
     u_int32_t psramSize = 0;
     String freeRAM = formatBytes(ESP.getFreeSketchSpace());
+    const char *authUsername = nullptr;
+    const char *authPassword = nullptr;
+    bool authEnabled = false;
+
+    bool authenticate(AsyncWebServerRequest *request)
+    {
+        if (!authEnabled)
+        {
+            return true;
+        }
+        if (!request->authenticate(authUsername, authPassword))
+        {
+            request->requestAuthentication();
+            return false;
+        }
+        return true;
+    }
 
     void sendESPInfo(AsyncWebServerRequest *request)
     {
@@ -192,7 +229,7 @@ private:
         jsonResponse += "\"chip_revision\": \"" + String(ESP.getChipRevision()) + "\",";
         jsonResponse += "\"cpu_frequency\": \"" + String(ESP.getCpuFreqMHz()) + "\",";
         jsonResponse += "\"cycle_count\": \"" + String(ESP.getCycleCount()) + "\",";
-        jsonResponse += "\"mac\": \"" + String(ESP.getEfuseMac()) + "\",";
+
         jsonResponse += "\"flash_mode\": \"" + String(flashMode) + "\",";
         jsonResponse += "\"flash_chip_size\": \"" + String(ESP.getFlashChipSize()) + "\",";
         jsonResponse += "\"flash_chip_speed\": \"" + String(ESP.getFlashChipSpeed()) + "\",";
@@ -222,14 +259,14 @@ private:
     }
     void sendFreePSRAM(AsyncWebServerRequest *request)
     {
-        String jsonResponse = "{\"sampling\": \"" + String(samplingInterval) + "\"}";
+        String jsonResponse;
         if (psramFound())
         {
-            jsonResponse += formatBytes(ESP.getFreePsram()) + "\"}";
+            jsonResponse = "{\"free_psram\": \"" + formatBytes(ESP.getFreePsram()) + "\"}";
         }
         else
         {
-            jsonResponse += "No PSRAM\"}";
+            jsonResponse = "{\"free_psram\": \"No PSRAM\"}";
         }
 
         request->send(200, "application/json", jsonResponse);
